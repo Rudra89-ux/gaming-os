@@ -35,10 +35,13 @@ jobs:
                 pykickstart \
                 anaconda-core \
                 anaconda-tui \
+                policycoreutils \
                 squashfs-tools \
                 xorriso \
                 dosfstools \
-                e2fsprogs
+                e2fsprogs \
+                mtools \
+                isomd5sum
 
               ksvalidator -v F45 /workspace/kickstarts/gaming-os-lite.ks
 
@@ -59,6 +62,10 @@ jobs:
 
               ls -lh /results/iso-out
             '
+
+      - name: Fix artifact permissions
+        if: always()
+        run: sudo chmod -R a+rX results || true
 
       - name: Upload ISO artifact
         if: success()
