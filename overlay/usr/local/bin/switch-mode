@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+TARGET="${1:-}"
+CONF="/etc/lightdm/lightdm.conf"
+
+case "$TARGET" in
+  gaming) SESSION="gaming-mode" ;;
+  desktop) SESSION="xfce" ;;
+  *)
+    echo "Usage: sudo switch-mode [gaming|desktop]"
+    exit 1
+    ;;
+esac
+
+sed -i "s/^user-session=.*/user-session=${SESSION}/" "$CONF"
+systemctl restart lightdm

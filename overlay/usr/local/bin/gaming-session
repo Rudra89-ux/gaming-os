@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+FRONTEND_CMD="${GAMING_FRONTEND:-xfce4-terminal}"
+
+exec gamescope -e -f -- "$FRONTEND_CMD"

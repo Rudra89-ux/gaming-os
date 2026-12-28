@@ -1,0 +1,76 @@
+name: Build Gaming OS Lite ISO
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'kickstarts/**'
+      - 'overlay/**'
+      - '.github/workflows/build-lite-iso.yml'
+
+jobs:
+  build-iso:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          df -h
+
+      - name: Build Fedora 45 Lite ISO with livemedia-creator
+        run: |
+          mkdir -p results
+          docker run --rm --privileged \
+            -v "${{ github.workspace }}:/workspace" \
+            -v "${{ github.workspace }}/results:/results" \
+            -v /dev:/dev \
+            fedora:45 bash -c '
+              set -euo pipefail
+              dnf5 install -y \
+                lorax \
+                lorax-lmc-novirt \
+                pykickstart \
+                anaconda-core \
+                squashfs-tools \
+                xorriso \
+                dosfstools \
+                e2fsprogs
+
+              ksvalidator -v F45 /workspace/kickstarts/gaming-os-lite.ks
+
+              rm -rf /results/iso-out
+
+              livemedia-creator \
+                --ks /workspace/kickstarts/gaming-os-lite.ks \
+                --no-virt \
+                --make-iso \
+                --iso-only \
+                --iso-name gaming-os-lite-f45-x86_64.iso \
+                --project "GamingOS-Lite" \
+                --releasever 45 \
+                --volid "GamingOS-Lite-45" \
+                --nomacboot \
+                --resultdir /results/iso-out \
+                --logfile /results/livemedia.log
+
+              ls -lh /results/iso-out
+            '
+
+      - name: Upload ISO artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gaming-os-lite-f45-iso
+          path: results/iso-out/*.iso
+          retention-days: 7
+
+      - name: Upload build diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: results/*.log
+          retention-days: 3
