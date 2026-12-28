@@ -2,6 +2,7 @@
 lang en_US.UTF-8
 keyboard us
 timezone UTC
+network --bootproto=dhcp --device=link --activate
 authselect select minimal
 selinux --permissive
 firewall --enabled
@@ -13,9 +14,9 @@ zerombr
 clearpart --all --initlabel
 part / --size 8192 --fstype ext4
 
-# Fedora 45 Repositories
-url --mirrorlist=https://mirrors.fedoraproject.org/mirrorlist?repo=fedora-45&arch=x86_64
-repo --name=updates --mirrorlist=https://mirrors.fedoraproject.org/mirrorlist?repo=updates-released-f45&arch=x86_64
+# Fedora 45 Repositories (direct URL required by livemedia-creator)
+url --url="https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Everything/x86_64/os/"
+repo --name=fedora-updates --baseurl="https://dl.fedoraproject.org/pub/fedora/linux/updates/45/x86_64/"
 
 # Live user (auto-login for live ISO; installer creates real user on disk)
 user --name=liveuser --groups=wheel,video,audio --plaintext --password=""
@@ -23,13 +24,19 @@ rootpw --lock
 shutdown
 
 %packages --excludedocs
-# Core & Live Installer
+# Core, Bootloaders & Live Installer
 @core
 @standard
 @hardware-support
 kernel
+kernel-modules
 dracut-live
 anaconda-live
+fedora-logos
+grub2-pc
+grub2-efi-x64
+shim-x64
+syslinux
 squashfs-tools
 zram-generator-defaults
 NetworkManager-wifi
@@ -70,13 +77,14 @@ winetricks
 
 %post --nochroot --erroronfail
 # Copy custom session scripts & configs from repo overlay into the image
-cp -a /workspace/overlay/* "$INSTALL_ROOT/"
+TARGET_ROOT="${ANA_INSTALL_PATH:-/mnt/sysimage}"
+cp -a /workspace/overlay/* "$TARGET_ROOT/"
 %end
 
 %post --erroronfail
 chmod +x /usr/local/bin/gaming-session /usr/local/bin/switch-mode
 
-# Custom OS branding (replace with your chosen OS name later)
+# Custom OS branding
 sed -i 's/^NAME=.*/NAME="GamingOS Lite"/' /usr/lib/os-release
 sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME="GamingOS Lite 45 (XFCE)"/' /usr/lib/os-release
 
