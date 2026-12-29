@@ -29,6 +29,9 @@ jobs:
             -v /dev:/dev \
             fedora:45 bash -c '
               set -euo pipefail
+              curl -fsI "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Everything/x86_64/os/repodata/repomd.xml" >/dev/null
+              curl -fsI "https://dl.fedoraproject.org/pub/fedora/linux/updates/45/Everything/x86_64/repodata/repomd.xml" >/dev/null
+
               dnf5 install -y \
                 lorax \
                 lorax-lmc-novirt \
@@ -47,7 +50,7 @@ jobs:
 
               rm -rf /results/iso-out
 
-              livemedia-creator \
+              if ! livemedia-creator \
                 --ks /workspace/kickstarts/gaming-os-lite.ks \
                 --no-virt \
                 --make-iso \
@@ -58,7 +61,13 @@ jobs:
                 --volid "GamingOS-Lite-45" \
                 --nomacboot \
                 --resultdir /results/iso-out \
-                --logfile /results/livemedia.log
+                --logfile /results/livemedia.log; then
+                echo "=== packaging.log tail ==="
+                tail -n 60 /results/anaconda/packaging.log 2>/dev/null || true
+                echo "=== anaconda.log tail ==="
+                tail -n 60 /results/anaconda/anaconda.log 2>/dev/null || true
+                exit 1
+              fi
 
               ls -lh /results/iso-out
             '
