@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Compatibility Manager
+Comment=Install GE-Proton, DXVK, and inspect GPU/Wine status
+Exec=xfce4-terminal --title="GamingOS Compat Manager" -e /usr/local/bin/gamingos-compat
+Icon=preferences-system
+Terminal=false
+Type=Application
+Categories=Game;Settings;

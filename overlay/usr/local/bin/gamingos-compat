@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+STEAM_COMPAT_DIR="$HOME/.steam/root/compatibilitytools.d"
+WINE_PREFIX="$HOME/.local/share/gamingos/wine-prefix"
+
+install_ge_proton() {
+  echo "Fetching latest GE-Proton release from GitHub..."
+  mkdir -p "$STEAM_COMPAT_DIR"
+  URL=$(curl -fsSL https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases/latest \
+    | jq -r '.assets[] | select(.name | endswith(".tar.gz")) | .browser_download_url' | head -n 1)
+  if [ -z "$URL" ] || [ "$URL" = "null" ]; then
+    echo "Could not resolve latest GE-Proton download URL."
+    return 1
+  fi
+  echo "Downloading: $URL"
+  curl -fL "$URL" | tar -xz -C "$STEAM_COMPAT_DIR"
+  echo "Installed into $STEAM_COMPAT_DIR — restart Steam to select it."
+}
+
+install_dxvk() {
+  echo "Fetching latest DXVK release from GitHub..."
+  mkdir -p "$WINE_PREFIX" /tmp/dxvk-install
+  URL=$(curl -fsSL https://api.github.com/repos/doitsujin/dxvk/releases/latest \
+    | jq -r '.assets[] | select(.name | endswith(".tar.gz")) | .browser_download_url' | head -n 1)
+  if [ -z "$URL" ] || [ "$URL" = "null" ]; then
+    echo "Could not resolve latest DXVK download URL."
+    return 1
+  fi
+  rm -rf /tmp/dxvk-install/*
+  curl -fL "$URL" | tar -xz -C /tmp/dxvk-install --strip-components=1
+  WINEPREFIX="$WINE_PREFIX" wineboot -u || true
+  cp -f /tmp/dxvk-install/x64/*.dll "$WINE_PREFIX/drive_c/windows/system32/" 2>/dev/null || true
+  cp -f /tmp/dxvk-install/x32/*.dll "$WINE_PREFIX/drive_c/windows/syswow64/" 2>/dev/null || true
+  WINEPREFIX="$WINE_PREFIX" wine reg add 'HKEY_CURRENT_USER\Software\Wine\DllOverrides' /v d3d9 /d native /f >/dev/null 2>&1 || true
+  WINEPREFIX="$WINE_PREFIX" wine reg add 'HKEY_CURRENT_USER\Software\Wine\DllOverrides' /v d3d10core /d native /f >/dev/null 2>&1 || true
+  WINEPREFIX="$WINE_PREFIX" wine reg add 'HKEY_CURRENT_USER\Software\Wine\DllOverrides' /v d3d11 /d native /f >/dev/null 2>&1 || true
+  WINEPREFIX="$WINE_PREFIX" wine reg add 'HKEY_CURRENT_USER\Software\Wine\DllOverrides' /v dxgi /d native /f >/dev/null 2>&1 || true
+  echo "DXVK installed into $WINE_PREFIX."
+}
+
+show_status() {
+  echo "=== GamingOS Lite Compatibility Diagnostics ==="
+  echo "Kernel:    $(uname -r)"
+  echo "RAM:       $(free -h | awk '/^Mem:/ {print $3 " / " $2}')"
+  echo "zRAM:      $(zramctl --noheadings --output DISKSIZE,DATA,COMPR 2>/dev/null | head -n 1 || echo none)"
+  echo "Wine:      $(wine --version 2>/dev/null || echo not installed)"
+  echo "Steam:     $(command -v steam || echo not installed)"
+  echo "Gamescope: $(command -v gamescope || echo not installed)"
+  echo "GameMode:  $(command -v gamemoderun || echo not installed)"
+  echo "MangoHud:  $(command -v mangohud || echo not installed)"
+  echo "GE-Proton: $(ls -1 "$STEAM_COMPAT_DIR" 2>/dev/null | tr '\n' ' ' || echo none)"
+  echo "DRI Nodes: $(ls /dev/dri 2>/dev/null | tr '\n' ' ' || echo none)"
+}
+
+while true; do
+  clear
+  show_status
+  echo ""
+  echo "1) Install / Update latest GE-Proton (Steam)"
+  echo "2) Install / Update latest DXVK (Default Wine prefix)"
+  echo "3) Launch Wine Config (winecfg)"
+  echo "4) Exit"
+  read -rp "Select [1-4]: " choice
+  case "$choice" in
+    1) install_ge_proton; read -rp "Press Enter to continue..." _ ;;
+    2) install_dxvk; read -rp "Press Enter to continue..." _ ;;
+    3) mkdir -p "$WINE_PREFIX"; WINEPREFIX="$WINE_PREFIX" winecfg ;;
+    4) exit 0 ;;
+  esac
+done
