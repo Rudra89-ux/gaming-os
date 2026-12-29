@@ -1,0 +1,4 @@
+[[customizations.user]]
+name = "gamer"
+password = "gamer"
+groups = ["wheel", "video", "audio"]
