@@ -1,0 +1,41 @@
+name: Build Gaming OS Lite (ArchISO)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'overlay/**'
+      - 'scripts/build-archiso.sh'
+      - '.github/workflows/build-archiso.yml'
+
+jobs:
+  build-iso:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          df -h
+
+      - name: Build GamingOS Lite ISO with mkarchiso
+        run: |
+          mkdir -p out
+          docker run --rm --privileged \
+            -v "${{ github.workspace }}:/workspace" \
+            -v "${{ github.workspace }}/out:/out" \
+            archlinux:latest bash /workspace/scripts/build-archiso.sh
+
+      - name: Fix artifact permissions
+        if: always()
+        run: sudo chmod -R a+rX out || true
+
+      - name: Upload ISO artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gaming-os-lite-arch-iso
+          path: out/*.iso
+          retention-days: 7
