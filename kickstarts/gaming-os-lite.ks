@@ -14,16 +14,16 @@ zerombr
 clearpart --all --initlabel
 part / --size 8192 --fstype ext4
 
-# Fedora 45 Repositories (direct URL required by livemedia-creator)
+# Fedora 45 Repositories (direct URLs required by livemedia-creator)
 url --url="https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Everything/x86_64/os/"
-repo --name=fedora-updates --baseurl="https://dl.fedoraproject.org/pub/fedora/linux/updates/45/x86_64/"
+repo --name=fedora-updates --baseurl="https://dl.fedoraproject.org/pub/fedora/linux/updates/45/Everything/x86_64/"
 
 # Live user (auto-login for live ISO; installer creates real user on disk)
 user --name=liveuser --groups=wheel,video,audio --plaintext --password=""
 rootpw --lock
 shutdown
 
-%packages --excludedocs
+%packages --excludedocs --ignoremissing
 # Core, Bootloaders & Live Installer
 @core
 @standard
@@ -43,7 +43,9 @@ NetworkManager-wifi
 
 # Lightweight Desktop (XFCE + LightDM)
 @base-x
-@xfce-desktop-environment
+@xfce-desktop
+xfce4-terminal
+thunar
 lightdm
 lightdm-gtk
 pipewire
@@ -83,6 +85,10 @@ cp -a /workspace/overlay/* "$TARGET_ROOT/"
 
 %post --erroronfail
 chmod +x /usr/local/bin/gaming-session /usr/local/bin/switch-mode
+
+# Boot into graphical desktop by default
+systemctl set-default graphical.target
+systemctl enable lightdm.service
 
 # Custom OS branding
 sed -i 's/^NAME=.*/NAME="GamingOS Lite"/' /usr/lib/os-release
