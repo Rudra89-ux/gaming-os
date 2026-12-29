@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Gaming Mode (Compat)
+Comment=Lightweight X11 Kiosk Gaming Session for Legacy and VM GPUs
+Exec=/usr/local/bin/gaming-session-compat
+Type=Application

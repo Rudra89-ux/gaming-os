@@ -1,0 +1,638 @@
+#!/usr/bin/env python3
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib, Gtk, Pango
+
+CONFIG_DIR = Path.home() / ".config" / "gamingos"
+SETTINGS_FILE = CONFIG_DIR / "settings.json"
+LIBRARY_FILE = CONFIG_DIR / "library.json"
+WINE_PREFIX = Path.home() / ".local" / "share" / "gamingos" / "wine-prefix"
+
+CSS = b"""
+window {
+    background-color: #0b0e14;
+    color: #e6edf3;
+    font-family: Inter, "DejaVu Sans", sans-serif;
+}
+.topbar {
+    background-color: #0f141d;
+    border-bottom: 1px solid #1d2534;
+    padding: 14px 24px;
+}
+.brand {
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: 1.4px;
+    color: #f3f6fb;
+}
+.pill {
+    background-color: #192231;
+    color: #8ab4f8;
+    border: 1px solid #26354d;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+}
+.telemetry {
+    color: #9aa7b8;
+    font-size: 12px;
+    font-weight: 600;
+}
+.tab-btn {
+    background: transparent;
+    color: #8d99ae;
+    border: none;
+    border-radius: 8px;
+    padding: 6px 14px;
+    font-size: 13px;
+    font-weight: 600;
+}
+.tab-btn:hover {
+    background-color: #171e2b;
+    color: #e6edf3;
+}
+.tab-btn.active {
+    background-color: #1c2738;
+    color: #ffffff;
+}
+flowboxchild {
+    padding: 6px;
+    border-radius: 14px;
+    outline: none;
+}
+flowboxchild:selected .card,
+flowboxchild:focus .card {
+    background-color: #182130;
+    border: 2px solid #4c8bf5;
+}
+.card {
+    background-color: #121721;
+    border: 2px solid #1e2636;
+    border-radius: 12px;
+    padding: 18px;
+    min-width: 240px;
+    min-height: 132px;
+}
+.card:hover {
+    background-color: #161d2a;
+    border-color: #32415c;
+}
+.card-source {
+    color: #7c93b8;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+}
+.card-title {
+    color: #f0f4f8;
+    font-size: 16px;
+    font-weight: 700;
+}
+.card-sub {
+    color: #8492a6;
+    font-size: 12px;
+}
+.bottombar {
+    background-color: #0f141d;
+    border-top: 1px solid #1d2534;
+    padding: 14px 24px;
+}
+.btn-primary {
+    background-color: #3b82f6;
+    color: #ffffff;
+    border: none;
+    border-radius: 8px;
+    padding: 9px 22px;
+    font-size: 13px;
+    font-weight: 700;
+}
+.btn-primary:hover {
+    background-color: #2563eb;
+}
+.btn-muted {
+    background-color: #171f2e;
+    color: #cfd8e3;
+    border: 1px solid #263247;
+    border-radius: 8px;
+    padding: 8px 14px;
+    font-size: 12px;
+    font-weight: 600;
+}
+.btn-muted:hover {
+    background-color: #1f2a3d;
+    color: #ffffff;
+}
+.btn-toggle-on {
+    background-color: #143026;
+    color: #6ee7b7;
+    border: 1px solid #1f5c45;
+    border-radius: 8px;
+    padding: 8px 14px;
+    font-size: 12px;
+    font-weight: 700;
+}
+.btn-danger {
+    background-color: #2a151b;
+    color: #fca5a5;
+    border: 1px solid #4c1d24;
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}
+.btn-danger:hover {
+    background-color: #3d1c24;
+}
+.status-msg {
+    color: #8ab4f8;
+    font-size: 12px;
+}
+"""
+
+
+def load_json(path, default):
+    try:
+        if path.exists():
+            return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return default
+
+
+def save_json(path, data):
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def scan_steam_games():
+    games = []
+    seen = set()
+    roots = [
+        Path.home() / ".local/share/Steam/steamapps",
+        Path.home() / ".steam/steam/steamapps",
+    ]
+    ignore_terms = ("proton", "steamworks common", "steam linux runtime")
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for acf in sorted(root.glob("appmanifest_*.acf")):
+            try:
+                text = acf.read_text(encoding="utf-8", errors="ignore")
+                m_id = re.search(r'"appid"\s+"(\d+)"', text)
+                m_name = re.search(r'"name"\s+"([^"]+)"', text)
+                if not m_id or not m_name:
+                    continue
+                appid, name = m_id.group(1), m_name.group(1)
+                if appid in seen or any(t in name.lower() for t in ignore_terms):
+                    continue
+                seen.add(appid)
+                games.append({
+                    "name": name,
+                    "source": "STEAM",
+                    "subtitle": f"AppID {appid}",
+                    "category": "Installed",
+                    "exec": f"steam steam://rungameid/{appid}",
+                    "wrap": True,
+                })
+            except Exception:
+                continue
+    return games
+
+
+def scan_desktop_games():
+    games = []
+    seen = set()
+    dirs = [Path("/usr/share/applications"), Path.home() / ".local/share/applications"]
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        for f in sorted(d.glob("*.desktop")):
+            try:
+                lines = f.read_text(encoding="utf-8", errors="ignore").splitlines()
+                in_entry = False
+                data = {}
+                for line in lines:
+                    s = line.strip()
+                    if s.startswith("["):
+                        in_entry = (s == "[Desktop Entry]")
+                        continue
+                    if in_entry and "=" in s and not s.startswith("#"):
+                        k, v = s.split("=", 1)
+                        data.setdefault(k.strip(), v.strip())
+                if data.get("NoDisplay", "").lower() == "true":
+                    continue
+                cats = data.get("Categories", "")
+                if "Game" not in cats.split(";"):
+                    continue
+                name = data.get("Name")
+                cmd = re.sub(r"\s+%[fFuUdDnNickvm]", "", data.get("Exec", "")).strip()
+                if not name or not cmd or name in seen:
+                    continue
+                seen.add(name)
+                games.append({
+                    "name": name,
+                    "source": "NATIVE",
+                    "subtitle": "Installed Linux Game",
+                    "category": "Installed",
+                    "exec": cmd,
+                    "wrap": True,
+                })
+            except Exception:
+                continue
+    return games
+
+
+class GamingOSShell(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="GamingOS Lite")
+        self.set_decorated(False)
+        self.set_default_size(1280, 720)
+        self.fullscreen()
+
+        self.settings = load_json(SETTINGS_FILE, {"gamemode": True, "mangohud": False})
+        self.active_filter = "All"
+        self.selected_item = None
+        self.prev_cpu = None
+        self.tab_buttons = {}
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add(root)
+
+        # --- Top bar ---
+        topbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        topbar.get_style_context().add_class("topbar")
+
+        brand = Gtk.Label(label="GAMING OS")
+        brand.get_style_context().add_class("brand")
+        pill = Gtk.Label(label="LITE")
+        pill.get_style_context().add_class("pill")
+
+        session_tag = "GAMESCOPE" if os.environ.get("GAMESCOPE_WAYLAND_DISPLAY") else "COMPAT"
+        mode_pill = Gtk.Label(label=session_tag)
+        mode_pill.get_style_context().add_class("pill")
+
+        topbar.pack_start(brand, False, False, 0)
+        topbar.pack_start(pill, False, False, 0)
+        topbar.pack_start(mode_pill, False, False, 4)
+
+        tabs_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for tab in ("All", "Installed", "Launchers", "Tools"):
+            btn = Gtk.Button(label=tab)
+            btn.get_style_context().add_class("tab-btn")
+            btn.connect("clicked", self.on_filter_clicked, tab)
+            tabs_box.pack_start(btn, False, False, 0)
+            self.tab_buttons[tab] = btn
+        topbar.pack_start(tabs_box, True, False, 20)
+
+        self.telemetry_lbl = Gtk.Label(label="RAM --  |  CPU --  |  --:--")
+        self.telemetry_lbl.get_style_context().add_class("telemetry")
+        topbar.pack_end(self.telemetry_lbl, False, False, 0)
+        root.pack_start(topbar, False, False, 0)
+
+        # --- Library Grid ---
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_margin_top(20)
+        scroller.set_margin_bottom(12)
+        scroller.set_margin_start(24)
+        scroller.set_margin_end(24)
+
+        self.flow = Gtk.FlowBox()
+        self.flow.set_valign(Gtk.Align.START)
+        self.flow.set_max_children_per_line(4)
+        self.flow.set_min_children_per_line(2)
+        self.flow.set_row_spacing(12)
+        self.flow.set_column_spacing(12)
+        self.flow.set_homogeneous(True)
+        self.flow.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.flow.set_activate_on_single_click(False)
+        self.flow.connect("selected-children-changed", self.on_selection_changed)
+        self.flow.connect("child-activated", lambda *_: self.launch_selected())
+
+        scroller.add(self.flow)
+        root.pack_start(scroller, True, True, 0)
+
+        # --- Bottom Control Bar ---
+        bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        bottom.get_style_context().add_class("bottombar")
+
+        self.launch_btn = Gtk.Button(label="Launch")
+        self.launch_btn.get_style_context().add_class("btn-primary")
+        self.launch_btn.connect("clicked", lambda *_: self.launch_selected())
+        bottom.pack_start(self.launch_btn, False, False, 0)
+
+        self.status_lbl = Gtk.Label(label="Select a title and press Enter to launch")
+        self.status_lbl.get_style_context().add_class("status-msg")
+        self.status_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        bottom.pack_start(self.status_lbl, True, True, 8)
+
+        self.gm_btn = Gtk.Button()
+        self.gm_btn.connect("clicked", lambda *_: self.toggle_setting("gamemode"))
+        bottom.pack_start(self.gm_btn, False, False, 0)
+
+        self.mh_btn = Gtk.Button()
+        self.mh_btn.connect("clicked", lambda *_: self.toggle_setting("mangohud"))
+        bottom.pack_start(self.mh_btn, False, False, 0)
+
+        add_btn = Gtk.Button(label="+ Add Game")
+        add_btn.get_style_context().add_class("btn-muted")
+        add_btn.connect("clicked", self.on_add_game)
+        bottom.pack_start(add_btn, False, False, 0)
+
+        desktop_btn = Gtk.Button(label="Desktop Mode")
+        desktop_btn.get_style_context().add_class("btn-muted")
+        desktop_btn.connect("clicked", lambda *_: self.run_system_cmd(["sudo", "/usr/local/bin/switch-mode", "desktop"]))
+        bottom.pack_start(desktop_btn, False, False, 0)
+
+        reboot_btn = Gtk.Button(label="Reboot")
+        reboot_btn.get_style_context().add_class("btn-danger")
+        reboot_btn.connect("clicked", lambda *_: self.run_system_cmd(["sudo", "systemctl", "reboot"]))
+        bottom.pack_start(reboot_btn, False, False, 0)
+
+        power_btn = Gtk.Button(label="Power Off")
+        power_btn.get_style_context().add_class("btn-danger")
+        power_btn.connect("clicked", lambda *_: self.run_system_cmd(["sudo", "systemctl", "poweroff"]))
+        bottom.pack_start(power_btn, False, False, 0)
+
+        root.pack_end(bottom, False, False, 0)
+
+        self.connect("key-press-event", self.on_key_press)
+        self.connect("destroy", Gtk.main_quit)
+
+        self.refresh_toggle_buttons()
+        self.set_filter("All")
+        self.update_stats()
+        GLib.timeout_add_seconds(2, self.update_stats)
+
+    def build_items(self):
+        items = []
+        items.extend(scan_steam_games())
+        items.extend(scan_desktop_games())
+        for custom in load_json(LIBRARY_FILE, []):
+            items.append({
+                "name": custom.get("name", "Custom Game"),
+                "source": custom.get("source", "LOCAL").upper(),
+                "subtitle": custom.get("exec", ""),
+                "category": "Installed",
+                "exec": custom.get("exec", ""),
+                "wine": bool(custom.get("wine", False)),
+                "wrap": True,
+            })
+
+        items.extend([
+            {
+                "name": "Steam",
+                "source": "LAUNCHER",
+                "subtitle": "Steam Big Picture / Gamepad UI",
+                "category": "Launchers",
+                "exec": "steam -gamepadui",
+                "wrap": False,
+            },
+            {
+                "name": "Compat Manager",
+                "source": "PROTON / WINE",
+                "subtitle": "GE-Proton, DXVK & GPU Diagnostics",
+                "category": "Tools",
+                "exec": 'xfce4-terminal --title="GamingOS Compat Manager" -e /usr/local/bin/gamingos-compat',
+                "wrap": False,
+            },
+            {
+                "name": "Wine Configuration",
+                "source": "WINE",
+                "subtitle": "Configure default Windows prefix",
+                "category": "Tools",
+                "exec": "winecfg",
+                "wine_env": True,
+                "wrap": False,
+            },
+            {
+                "name": "Terminal",
+                "source": "SYSTEM",
+                "subtitle": "Shell access & diagnostics",
+                "category": "Tools",
+                "exec": "xfce4-terminal",
+                "wrap": False,
+            },
+        ])
+        return items
+
+    def set_filter(self, tab):
+        self.active_filter = tab
+        for name, btn in self.tab_buttons.items():
+            ctx = btn.get_style_context()
+            if name == tab:
+                ctx.add_class("active")
+            else:
+                ctx.remove_class("active")
+        self.populate_grid()
+
+    def on_filter_clicked(self, _btn, tab):
+        self.set_filter(tab)
+
+    def populate_grid(self):
+        for child in self.flow.get_children():
+            self.flow.remove(child)
+
+        all_items = self.build_items()
+        filtered = [i for i in all_items if self.active_filter == "All" or i["category"] == self.active_filter]
+
+        for item in filtered:
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            card.get_style_context().add_class("card")
+
+            src = Gtk.Label(label=item["source"], xalign=0)
+            src.get_style_context().add_class("card-source")
+
+            title = Gtk.Label(label=item["name"], xalign=0)
+            title.get_style_context().add_class("card-title")
+            title.set_ellipsize(Pango.EllipsizeMode.END)
+
+            sub = Gtk.Label(label=item.get("subtitle", ""), xalign=0)
+            sub.get_style_context().add_class("card-sub")
+            sub.set_ellipsize(Pango.EllipsizeMode.END)
+
+            card.pack_start(src, False, False, 0)
+            card.pack_start(title, False, False, 2)
+            card.pack_end(sub, False, False, 0)
+
+            child = Gtk.FlowBoxChild()
+            child.item_data = item
+            child.add(card)
+            self.flow.add(child)
+
+        self.flow.show_all()
+        children = self.flow.get_children()
+        if children:
+            self.flow.select_child(children[0])
+            children[0].grab_focus()
+        else:
+            self.selected_item = None
+            self.status_lbl.set_text("No entries in this view — use + Add Game or open Steam")
+
+    def on_selection_changed(self, _flow):
+        sel = self.flow.get_selected_children()
+        if sel:
+            self.selected_item = sel[0].item_data
+            self.status_lbl.set_text(f"{self.selected_item['name']}  •  {self.selected_item['source']}")
+        else:
+            self.selected_item = None
+
+    def refresh_toggle_buttons(self):
+        for btn, key, label in (
+            (self.gm_btn, "gamemode", "GameMode"),
+            (self.mh_btn, "mangohud", "MangoHud"),
+        ):
+            on = bool(self.settings.get(key, False))
+            btn.set_label(f"{label}: {'ON' if on else 'OFF'}")
+            ctx = btn.get_style_context()
+            ctx.remove_class("btn-toggle-on")
+            ctx.remove_class("btn-muted")
+            ctx.add_class("btn-toggle-on" if on else "btn-muted")
+
+    def toggle_setting(self, key):
+        self.settings[key] = not bool(self.settings.get(key, False))
+        save_json(SETTINGS_FILE, self.settings)
+        self.refresh_toggle_buttons()
+
+    def launch_selected(self):
+        if not self.selected_item:
+            return
+        item = self.selected_item
+        raw_cmd = item.get("exec", "").strip()
+        if not raw_cmd:
+            return
+
+        env = os.environ.copy()
+        if item.get("wine") or item.get("wine_env"):
+            WINE_PREFIX.mkdir(parents=True, exist_ok=True)
+            env["WINEPREFIX"] = str(WINE_PREFIX)
+
+        if item.get("wine"):
+            cmd = ["wine", raw_cmd]
+        else:
+            cmd = shlex.split(raw_cmd)
+
+        if item.get("wrap"):
+            prefix = []
+            if self.settings.get("gamemode") and shutil.which("gamemoderun"):
+                prefix.append("gamemoderun")
+            if self.settings.get("mangohud") and shutil.which("mangohud"):
+                prefix.append("mangohud")
+            cmd = prefix + cmd
+
+        try:
+            subprocess.Popen(cmd, env=env, start_new_session=True)
+            self.status_lbl.set_text(f"Launched {item['name']}")
+        except Exception as exc:
+            self.status_lbl.set_text(f"Launch failed: {exc}")
+
+    def on_add_game(self, _btn):
+        dialog = Gtk.Dialog(title="Add Local or Wine Game", transient_for=self, flags=0)
+        dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = dialog.get_content_area()
+        box.set_spacing(10)
+        box.set_margin_top(14)
+        box.set_margin_bottom(14)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+
+        name_entry = Gtk.Entry()
+        name_entry.set_placeholder_text("Game title (e.g. Hollow Knight)")
+        exec_entry = Gtk.Entry()
+        exec_entry.set_placeholder_text("Path to binary or Windows .exe")
+        wine_chk = Gtk.CheckButton(label="Run with Wine (Windows .exe)")
+
+        box.pack_start(Gtk.Label(label="Title", xalign=0), False, False, 0)
+        box.pack_start(name_entry, False, False, 0)
+        box.pack_start(Gtk.Label(label="Executable Path or Command", xalign=0), False, False, 0)
+        box.pack_start(exec_entry, False, False, 0)
+        box.pack_start(wine_chk, False, False, 4)
+        dialog.show_all()
+
+        if dialog.run() == Gtk.ResponseType.OK:
+            name = name_entry.get_text().strip()
+            path = exec_entry.get_text().strip()
+            if name and path:
+                lib = load_json(LIBRARY_FILE, [])
+                lib.append({
+                    "name": name,
+                    "exec": path,
+                    "wine": wine_chk.get_active(),
+                    "source": "WINE" if wine_chk.get_active() else "LOCAL",
+                })
+                save_json(LIBRARY_FILE, lib)
+                self.populate_grid()
+        dialog.destroy()
+
+    def run_system_cmd(self, cmd):
+        try:
+            subprocess.Popen(cmd, start_new_session=True)
+        except Exception as exc:
+            self.status_lbl.set_text(f"Command failed: {exc}")
+
+    def on_key_press(self, _widget, event):
+        if event.keyval == Gdk.KEY_F5:
+            self.populate_grid()
+            return True
+        if (event.state & Gdk.ModifierType.CONTROL_MASK) and event.keyval in (Gdk.KEY_d, Gdk.KEY_D):
+            self.run_system_cmd(["sudo", "/usr/local/bin/switch-mode", "desktop"])
+            return True
+        return False
+
+    def update_stats(self):
+        # RAM from /proc/meminfo
+        mem_text = "--"
+        try:
+            info = {}
+            for line in Path("/proc/meminfo").read_text().splitlines():
+                parts = line.split()
+                if len(parts) >= 2:
+                    info[parts[0].rstrip(":")] = int(parts[1])
+            total_mb = info.get("MemTotal", 0) / 1024
+            avail_mb = info.get("MemAvailable", 0) / 1024
+            used_mb = max(0, total_mb - avail_mb)
+            mem_text = f"{used_mb:.0f} MiB / {total_mb / 1024:.1f} GiB"
+        except Exception:
+            pass
+
+        # CPU % from /proc/stat
+        cpu_text = "--"
+        try:
+            vals = [int(x) for x in Path("/proc/stat").read_text().splitlines()[0].split()[1:]]
+            idle = vals[3] + vals[4]
+            total = sum(vals)
+            if self.prev_cpu is not None:
+                d_total = total - self.prev_cpu[0]
+                d_idle = idle - self.prev_cpu[1]
+                pct = 0.0 if d_total <= 0 else (1.0 - d_idle / d_total) * 100.0
+                cpu_text = f"{pct:.0f}%"
+            else:
+                cpu_text = "0%"
+            self.prev_cpu = (total, idle)
+        except Exception:
+            pass
+
+        self.telemetry_lbl.set_text(f"RAM {mem_text}   |   CPU {cpu_text}   |   {time.strftime('%H:%M')}")
+        return True
+
+
+if __name__ == "__main__":
+    app = GamingOSShell()
+    app.show_all()
+    Gtk.main()

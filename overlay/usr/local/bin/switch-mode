@@ -2,16 +2,33 @@
 set -euo pipefail
 
 TARGET="${1:-}"
-CONF="/etc/lightdm/lightdm.conf"
+CONF="/etc/lightdm/lightdm.conf.d/10-gaming-os.conf"
 
 case "$TARGET" in
-  gaming) SESSION="gaming-mode" ;;
-  desktop) SESSION="xfce" ;;
+  gaming)
+    if systemd-detect-virt -q || [ ! -e /dev/dri/renderD128 ]; then
+      SESSION="gaming-mode-compat"
+    else
+      SESSION="gaming-mode"
+    fi
+    ;;
+  gaming-gamescope) SESSION="gaming-mode" ;;
+  gaming-compat)    SESSION="gaming-mode-compat" ;;
+  desktop)          SESSION="xfce" ;;
   *)
-    echo "Usage: sudo switch-mode [gaming|desktop]"
+    echo "Usage: sudo switch-mode [gaming|desktop|gaming-gamescope|gaming-compat]"
     exit 1
     ;;
 esac
 
-sed -i "s/^user-session=.*/user-session=${SESSION}/" "$CONF"
+mkdir -p "$(dirname "$CONF")"
+cat << LDM_EOF > "$CONF"
+[Seat:*]
+autologin-user=gamer
+autologin-user-timeout=0
+user-session=${SESSION}
+autologin-session=${SESSION}
+LDM_EOF
+
+echo "Switching to session: ${SESSION}"
 systemctl restart lightdm
